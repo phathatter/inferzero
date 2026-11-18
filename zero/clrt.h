@@ -1064,6 +1064,7 @@ struct ClRt {
   bool soft_fail = false;  // (a failed compile, module or kernel creation throws instead of ending the process: XMX check)
   bool xmx = false;  // (the driver offers DPAS: Xe2 / Xe3, Arrow Lake H; the engine still checks it, Engine::xmx_check)
   bool block2d = false;  // (cl_intel_subgroup_2d_block_io: 2D block loads, Xe2 / Xe3; zero/xe2/engine_xe2.h ARC_GEMM_2D)
+  bool dot_ext = true;   // (cl_khr_integer_dot_product: the dot_4x8packed_* kernels; older Iris Xe drivers lack it, docs/intel-iris-xe.md)
   static uint64_t fnv1a(const std::string& s) {
     uint64_t h = 1469598103934665603ull;
     for (unsigned char c : s) { h ^= c; h *= 1099511628211ull; }
@@ -1110,8 +1111,16 @@ struct ClRt {
       if (zrt::rcl::getDeviceInfo(zrt::rcl::device, 0x1030, ext.size() - 1, ext.data(), &ret) == 0) {
         xmx = ext.find("cl_intel_subgroup_matrix_multiply_accumulate") != std::string::npos;
         block2d = ext.find("cl_intel_subgroup_2d_block_io") != std::string::npos;
+        dot_ext = ext.find("cl_khr_integer_dot_product") != std::string::npos;
       }
       if (getenv("ARC_NO_XMX") && atoi(getenv("ARC_NO_XMX")) != 0) xmx = false;
+      // (once per process: every kernel that takes an int8 dot product uses the extension's built-ins, so without it
+      //  the load would end in a build log of unresolved built-ins a few seconds later; measured on an Iris Xe, the
+      //  driver 31.0.101.4255 offers OpenCL 3.0 without the extension: docs/intel-iris-xe.md)
+      static std::atomic<bool> said_dot{false};
+      if (!dot_ext && !said_dot.exchange(true))
+        zlog::eprintf("inferzero: GPU 0 (%s): no cl_khr_integer_dot_product, so the int8 dot-product kernels cannot "
+                      "build: update the graphics driver (docs/install.md, docs/intel-iris-xe.md)\n", name);
     }
     if (!getenv("ARC_NO_KCACHE")) {  // (a folder per driver, swept once per process: src/kcache.h)
       cache_dir = kcache_dir(app_dir() + PLAT_SEP "kernels", drv);
@@ -1124,7 +1133,16 @@ struct ClRt {
   // events, the staging buffer (all of zrt:: belongs to that context)
   static bool ze_start() {
     if (zrt::ctx) return true;
-    if (!ze_load()) { zlog::eprintf("cannot load ze_loader.dll (Level Zero)\n"); return false; }
+    if (!ze_load()) {
+      zlog::eprintf("cannot load ze_loader.dll (Level Zero)\n");
+#ifdef _WIN32
+      // (the old Windows Update drivers for Iris Xe install OpenCL without the oneAPI components: the GPU is seen
+      //  by clinfo but nothing runs; measured 2026-11-18 on driver 31.0.101.4255, docs/intel-iris-xe.md)
+      zlog::eprintf("  on Windows: older Iris Xe drivers install OpenCL without Level Zero; the current Intel "
+                    "graphics driver contains it (docs/install.md)\n");
+#endif
+      return false;
+    }
     ZE_CHECK(zeInit(1));
     // the first driver whose device is a GPU (zeInit(1) lists GPU drivers only; after a zeInit(0) of the NPU
     // experiment, ARC_NPU=1, the NPU's driver is listed too and could come first)
