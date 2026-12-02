@@ -72,6 +72,37 @@ Both blocks are of the driver's era: the extension and the Level Zero loader are
 with the newer drivers (the engine itself has been tested on 32.0.101.9033, [install.md](install.md)). The hardware
 has the instruction; this branch of the driver never exposes the built-ins.
 
+## The fix measured: driver 32.0.101.7092 (2026-12-02)
+
+The same laptop, after the current Intel DCH driver was installed. `clinfo` now reads `cl_khr_integer_dot_product`
+**yes** and `gpu_bench` runs — both blocks are indeed of the driver's era, and one driver install clears them:
+
+```text
+GPU: Intel(R) Iris(R) Xe Graphics (0xA7A1), Xe-LP, Tiger Lake / Alder Lake (IP 12.3.0), 80 EUs (5 Xe-cores), 7 threads per EU, maximum clock 1250 MHz, 6.9 GiB, shared with the CPU, driver 32.0.101.7092
+
+                             measured       on paper    share
+INT8 (XMX)                     no XMX
+FP16 (XMX)                     no XMX
+BF16 (XMX)                     no XMX
+FP32 (vector)               1.38 TFLOPS      1.60 TFLOPS      86%   at 1249 MHz:  86%, held by current
+FP16 (vector)               2.77 TFLOPS      3.20 TFLOPS      87%
+INT8 DP4a (vector)          3.03 TOPS       6.40 TOPS       47%   at 1249 MHz:  47%, held by current
+Memory read                 54.5 GB/s   (the best: block reads, 2 KB in flight a sub-group)
+```
+
+Three numbers that shape what such a machine can do:
+
+- **INT8 DP4a at 3.03 TOPS — 47 % of paper** at full clock, so it is the engines, not a held clock. The 125H
+  reaches 82 % of its paper DP4a; Xe-LP's DP4a path is further from paper than Xe-LPG's, so prompt processing on a
+  laptop iGPU of this kind sits well below the Core Ultra machines even in kind.
+- **Memory read 54.5 GB/s** against the 125H's 76.2: generation, which is bound by reading the weights, has
+  roughly this ratio to the Core Ultra laptops.
+- The iGPU's share grew with the driver: 6.9 GiB total, 3.5 GiB maximum allocation (from 6.3 / 3.1) — still the
+  tightest constraint on a 16 GB machine, see the memory section below.
+
+The first measured `runz` model run on this GPU (and whether `ARC_BATCH` pays here as it did on Windows discrete
+cards) is open: the model file ships over a slow phone-tethered link until the machine sees a real network again.
+
 ## To try such a machine
 
 1. Install the current Intel graphics driver ("Intel Arc & Iris Xe Graphics – Windows", the DCH package, supports
@@ -85,9 +116,10 @@ has the instruction; this branch of the driver never exposes the built-ins.
 ## Memory: the 16 GB row of the catalog does not mean this machine
 
 `global mem: 6.3 GiB | max alloc: 3.1 GiB` is what Windows leaves an iGPU on a 16 GB machine (WDDM: half of RAM,
-less what the system holds; no BIOS UMA setting on this model). The "16 GB laptops" note on the 4B / 9B / E4B rows
-was written on a 32 GB Core Ultra laptop whose iGPU keeps ~18 GiB. On this machine the 3.7 GB of the 4B alone
-approaches the ceiling, so what fits at all, and at which context size, is **open** — a first run should use a small
+less what the system holds; no BIOS UMA setting on this model; a current driver moves it to 6.9 / 3.5 GiB). The
+"16 GB laptops" note on the 4B / 9B / E4B rows was written on a 32 GB Core Ultra laptop whose iGPU keeps ~18 GiB.
+On this machine the 3.0 GB of the 4B alone approaches the ceiling, so what fits at all, and at which context size,
+is **open** — a first run should use a small
 `--ctx` and say what it took. A model that reports "out of memory" there is the machine being 16 GB, not a bug.
 
 ## An idea, recorded but not built
