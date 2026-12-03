@@ -100,8 +100,41 @@ Three numbers that shape what such a machine can do:
 - The iGPU's share grew with the driver: 6.9 GiB total, 3.5 GiB maximum allocation (from 6.3 / 3.1) — still the
   tightest constraint on a 16 GB machine, see the memory section below.
 
-The first measured `runz` model run on this GPU (and whether `ARC_BATCH` pays here as it did on Windows discrete
-cards) is open: the model file ships over a slow phone-tethered link until the machine sees a real network again.
+The first measured `runz` model run, and the `ARC_BATCH` answer, are in the next section.
+
+## The first measured model run: Qwen3.5-4B Q4_K_XL (2026-12-03)
+
+The driver of the section above, an HP Spectre x360 (i5-1335U), Windows 11 WDDM, model unsloth
+Qwen3.5-4B-MTP-GGUF UD-Q4_K_XL (2.99 GB), the usual measure. Two things decide how the model sits on this GPU
+before any number can be read:
+
+- **Resident W8 never fits here.** The resident form keeps the raw Q4 weights and a decoded int8 copy of every
+  matrix, about 6.7 GiB before the context — over the 6.44 GiB (the 6.9 GiB share less the driver's half-gig), at
+  any `--ctx`: `--bench-pp 4096` lifts the context to 4240, and that shape reported "does not fit: 6.79 GiB" and
+  paged anyway. Paged throughput (54 pp / 7.1 tg) sat on top of the JIT numbers below, so nothing was measured
+  by paging it — the answer is "do not".
+- **`--budget 0` is the only shape that fits on a 16 GB machine:** weights stay Q4 on the GPU and decode in the
+  GEMM kernels, 3.80 GiB of GPU buffers at ctx 4240.
+
+```text
+Qwen3.5-4B UD-Q4_K_XL, ctx 4240, W8 just-in-time (--budget 0), pp4096 x3 then tg128
+                          pp4096        tg128         weight read in generation
+default                   ~53 t/s       6.92 tok/s    20.0 GB/s  (36 % of the measured 54.5)
+ARC_BATCH=64              ~54 t/s       9.06 tok/s    26.2 GB/s  (48 %)
+ARC_BATCH=64, repeated    ~54 t/s       8.53 tok/s    24.6 GB/s  (45 %)
+```
+
+- **`ARC_BATCH=64` pays on the iGPU too**, in generation only: 6.92 → 8.5-9.1 tok/s (+25-30 %, two runs), prompt
+  processing within noise. The same split it shows on Windows discrete cards (CHANGELOG 2026-11-18), now measured
+  on Xe-LP for the first time. Windows: `set ARC_BATCH=64` before `runz`.
+- Prefill sits at ~0.5 TOPS of the 3.03 DP4A TOPS (17 %) — neither compute-bound nor bandwidth-bound — and
+  generation at 45-48 % of the measured read rate with `ARC_BATCH`. There is headroom in these kernels on this
+  class of GPU; the two levers visible from the profile are the resident W8 form (which is what does not fit) and
+  whatever keeps prefill 17 % deep in the DP4a paper figure.
+
+Reproduce from the package root (the kernels are opened relative to it), driver 32.0.101.7092:
+`bin\runz.exe <model.gguf> --bench-pp 4096 --n 128 --prof --ctx 4096 --budget 0`.
+
 
 ## To try such a machine
 
@@ -111,7 +144,8 @@ cards) is open: the model file ships over a slow phone-tethered link until the m
 3. A model and the usual measure (CONTRIBUTING step 1): `bin\runz.exe <model.gguf> --bench-pp 4096 --n 128 --prof`.
    On a 16 GB Iris Xe machine, start small: see the next section.
 4. Report on the Hardware results issue. Worth including: whether `ARC_BATCH` changes anything (it halves the
-   kernel-queue waits on Windows discrete cards, CHANGELOG 2026-11-18; the iGPU path was never measured with it).
+   kernel-queue waits on Windows discrete cards, CHANGELOG 2026-11-18; measured on the iGPU in the section above —
+   it lifts generation ~25 %, prompt processing not at all).
 
 ## Memory: the 16 GB row of the catalog does not mean this machine
 
